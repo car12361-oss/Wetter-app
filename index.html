@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#2b6cb0">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Wetter">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<title>Wetter</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: linear-gradient(180deg, #2b6cb0 0%, #63b3ed 100%);
+    color: #1a202c;
+    min-height: 100vh;
+    padding: 16px;
+  }
+  .card {
+    background: #ffffffee;
+    border-radius: 18px;
+    padding: 16px;
+    max-width: 520px;
+    margin: 0 auto 16px auto;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.12);
+  }
+  h1 { font-size: 1.4rem; margin: 4px 0 12px 0; text-align: center; color: #fff; }
+  .search { display: flex; gap: 8px; }
+  input[type=text] {
+    flex: 1;
+    padding: 12px;
+    font-size: 1rem;
+    border: 1px solid #cbd5e0;
+    border-radius: 10px;
+  }
+  button {
+    padding: 12px 14px;
+    font-size: 1rem;
+    border: none;
+    border-radius: 10px;
+    background: #2b6cb0;
+    color: #fff;
+    cursor: pointer;
+  }
+  button.secondary { background: #edf2f7; color: #2d3748; }
+  .locate { width: 100%; margin-top: 10px; }
+  .results button { display: block; width: 100%; margin-top: 6px; background: #edf2f7; color: #2d3748; text-align: left; }
+  .now { text-align: center; }
+  .now .icon { font-size: 4rem; line-height: 1; }
+  .now .temp { font-size: 3rem; font-weight: 700; }
+  .now .place { font-size: 1.1rem; font-weight: 600; }
+  .now .desc, .now .meta { color: #4a5568; }
+  .days { display: grid; grid-template-columns: 1fr; gap: 6px; }
+  .day { display: flex; justify-content: space-between; align-items: center; padding: 8px 4px; border-bottom: 1px solid #e2e8f0; }
+  .day:last-child { border-bottom: none; }
+  .day .icon { font-size: 1.6rem; width: 2.2rem; text-align: center; }
+  .day .name { width: 6rem; font-weight: 600; }
+  .day .range { color: #4a5568; }
+  .day .rain { color: #2b6cb0; width: 3.5rem; text-align: right; }
+  .status { text-align: center; color: #4a5568; padding: 8px; }
+  .error { color: #c53030; text-align: center; padding: 8px; }
+</style>
+</head>
+<body>
+
+<h1>Wetter</h1>
+
+<div class="card">
+  <div class="search">
+    <input type="text" id="city" placeholder="Stadt eingeben, z. B. Frankfurt" aria-label="Stadt">
+    <button id="searchBtn">Suchen</button>
+  </div>
+  <div class="results" id="results"></div>
+  <button class="secondary locate" id="locateBtn">📍 Meinen Standort nutzen</button>
+</div>
+
+<div class="card" id="weatherCard">
+  <div class="status" id="status">Lade Wetter …</div>
+</div>
+
+<script>
+// Wettercodes von Open-Meteo (WMO) auf deutsche Beschreibung und Symbol abbilden
+const WMO = {
+  0: ["Klar", "☀️"], 1: ["Überwiegend klar", "🌤️"], 2: ["Teilweise bewölkt", "⛅"], 3: ["Bedeckt", "☁️"],
+  45: ["Nebel", "🌫️"], 48: ["Nebel mit Reif", "🌫️"],
+  51: ["Leichter Nieselregen", "🌦️"], 53: ["Nieselregen", "🌦️"], 55: ["Starker Nieselregen", "🌧️"],
+  56: ["Gefrierender Nieselregen", "🌧️"], 57: ["Gefrierender Nieselregen", "🌧️"],
+  61: ["Leichter Regen", "🌦️"], 63: ["Regen", "🌧️"], 65: ["Starker Regen", "🌧️"],
+  66: ["Gefrierender Regen", "🌧️"], 67: ["Gefrierender Regen", "🌧️"],
+  71: ["Leichter Schneefall", "🌨️"], 73: ["Schneefall", "🌨️"], 75: ["Starker Schneefall", "❄️"],
+  77: ["Schneegriesel", "🌨️"],
+  80: ["Regenschauer", "🌦️"], 81: ["Regenschauer", "🌧️"], 82: ["Starke Regenschauer", "🌧️"],
+  85: ["Schneeschauer", "🌨️"], 86: ["Starke Schneeschauer", "❄️"],
+  95: ["Gewitter", "⛈️"], 96: ["Gewitter mit Hagel", "⛈️"], 99: ["Starkes Gewitter mit Hagel", "⛈️"]
+};
+const wmo = code => WMO[code] || ["Unbekannt", "❔"];
+const WEEKDAYS = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"];
+
+const $ = id => document.getElementById(id);
+
+async function fetchWeather(lat, lon, name) {
+  $("status").textContent = "Lade Wetter …";
+  $("status").className = "status";
+  const url = "https://api.open-meteo.com/v1/forecast"
+    + `?latitude=${lat}&longitude=${lon}`
+    + "&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m"
+    + "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+    + "&timezone=auto&forecast_days=7";
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    renderWeather(data, name);
+    localStorage.setItem("wetter-last", JSON.stringify({ lat, lon, name }));
+  } catch (e) {
+    $("weatherCard").innerHTML = '<div class="error">Wetter konnte nicht geladen werden. Bitte Verbindung prüfen.</div>';
+  }
+}
+
+function renderWeather(data, name) {
+  const c = data.current;
+  const [desc, icon] = wmo(c.weather_code);
+  const d = data.daily;
+  let days = "";
+  for (let i = 0; i < d.time.length; i++) {
+    const date = new Date(d.time[i] + "T12:00:00");
+    const label = i === 0 ? "Heute" : WEEKDAYS[date.getDay()];
+    const [, dIcon] = wmo(d.weather_code[i]);
+    days += `<div class="day">
+      <span class="icon">${dIcon}</span>
+      <span class="name">${label}</span>
+      <span class="range">${Math.round(d.temperature_2m_min[i])}° / ${Math.round(d.temperature_2m_max[i])}°</span>
+      <span class="rain">☔ ${d.precipitation_probability_max[i] ?? 0}%</span>
+    </div>`;
+  }
+  $("weatherCard").innerHTML = `
+    <div class="now">
+      <div class="place">${name}</div>
+      <div class="icon">${icon}</div>
+      <div class="temp">${Math.round(c.temperature_2m)}°C</div>
+      <div class="desc">${desc}</div>
+      <div class="meta">Gefühlt ${Math.round(c.apparent_temperature)}° · Wind ${Math.round(c.wind_speed_10m)} km/h</div>
+    </div>
+    <h3 style="margin:16px 0 8px 0;">7-Tage-Vorhersage</h3>
+    <div class="days">${days}</div>`;
+}
+
+async function searchCity() {
+  const q = $("city").value.trim();
+  if (!q) return;
+  $("results").innerHTML = "<div class='status'>Suche …</div>";
+  try {
+    const res = await fetch("https://geocoding-api.open-meteo.com/v1/search?count=5&language=de&format=json&name=" + encodeURIComponent(q));
+    const data = await res.json();
+    if (!data.results || data.results.length === 0) {
+      $("results").innerHTML = "<div class='error'>Keine Stadt gefunden.</div>";
+      return;
+    }
+    $("results").innerHTML = data.results.map(r => {
+      const label = [r.name, r.admin1, r.country].filter(Boolean).join(", ");
+      return `<button data-lat="${r.latitude}" data-lon="${r.longitude}" data-name="${label.replace(/"/g, "&quot;")}">${label}</button>`;
+    }).join("");
+  } catch (e) {
+    $("results").innerHTML = "<div class='error'>Suche fehlgeschlagen.</div>";
+  }
+}
+
+function locate() {
+  if (!navigator.geolocation) {
+    $("status").textContent = "Standort wird von diesem Browser nicht unterstützt.";
+    return;
+  }
+  $("status").textContent = "Standort wird ermittelt …";
+  navigator.geolocation.getCurrentPosition(
+    pos => fetchWeather(pos.coords.latitude.toFixed(4), pos.coords.longitude.toFixed(4), "Dein Standort"),
+    () => { $("status").textContent = "Standort nicht erlaubt. Bitte Stadt eingeben."; $("status").className = "error"; },
+    { enableHighAccuracy: false, timeout: 15000, maximumAge: 600000 }
+  );
+}
+
+$("searchBtn").addEventListener("click", searchCity);
+$("city").addEventListener("keydown", e => { if (e.key === "Enter") searchCity(); });
+$("locateBtn").addEventListener("click", locate);
+$("results").addEventListener("click", e => {
+  const b = e.target.closest("button[data-lat]");
+  if (!b) return;
+  $("results").innerHTML = "";
+  fetchWeather(b.dataset.lat, b.dataset.lon, b.dataset.name);
+  localStorage.setItem("wetter-pick", "1");
+});
+
+// Beim Start: letzte Stadt oder Standort
+const last = JSON.parse(localStorage.getItem("wetter-last") || "null");
+if (last) {
+  fetchWeather(last.lat, last.lon, last.name);
+} else {
+  locate();
+}
+
+// Offline-Hinweis unterdrückt: Seite lädt nur bei Verbindung Daten
+</script>
+</body>
+</html>
